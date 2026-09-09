@@ -1,123 +1,66 @@
 /**
- * KV-based cache for hot data.
+ * KV-based caching layer for Telegram Bot Worker template.
  *
- * Caches frequently-read D1 data (customer info, unit rates, granularity) in KV
- * with a short TTL. Helpers for explicit invalidation on writes.
- *
- * Cache keys:
- *   customer:{id}                    → Customer JSON
- *   rate:{customerId}:{chatId}       → unit_amount string
- *   granularity:{customerId}:{chatId} → granularity_minutes string
+ * Provides fast key-value cache helpers for hot counters and user activity stats,
+ * reducing repeated D1 query load.
  */
 
-import type { Customer } from "../services/db";
+import { getUserStats, type UserStats } from "../services/db";
 
-const CACHE_TTL = 300; // 5 minutes
+const DEFAULT_TTL_SECONDS = 300; // 5 minutes
 
-// ─── Customer Cache ──────────────────────────────────────────────
-
-export async function getCachedCustomer(
+/**
+ * Retrieve a counter value from KV, or fallback to default 0.
+ */
+export async function getCachedCounter(
   kv: KVNamespace,
-  db: D1Database,
-  customerId: number
-): Promise<Customer | null> {
-  const key = `customer:${customerId}`;
-
-  // Try cache first
-  const cached = await kv.get(key, "json");
-  if (cached) return cached as Customer;
-
-  // Fall back to D1
-  const result = await db
-    .prepare(`SELECT * FROM customers WHERE id = ?`)
-    .bind(customerId)
-    .first<Customer>();
-
-  if (result) {
-    await kv.put(key, JSON.stringify(result), { expirationTtl: CACHE_TTL });
-  }
-
-  return result ?? null;
-}
-
-export async function invalidateCustomerCache(
-  kv: KVNamespace,
-  customerId: number
-): Promise<void> {
-  await kv.delete(`customer:${customerId}`);
-}
-
-// ─── Unit Amount (Rate) Cache ────────────────────────────────────
-
-export async function getCachedUnitAmount(
-  kv: KVNamespace,
-  db: D1Database,
-  customerId: number,
-  chatId: number
+  key: string
 ): Promise<number> {
-  const key = `rate:${customerId}:${chatId}`;
-
-  // Try cache first
   const cached = await kv.get(key);
-  if (cached !== null) return parseInt(cached, 10);
-
-  // Fall back to D1 (uses the optimized COALESCE query)
-  const result = await db
-    .prepare(
-      `SELECT COALESCE(
-        (SELECT unit_amount FROM prices WHERE customer_id = ?1 AND chat_id = ?2),
-        (SELECT unit_amount FROM prices WHERE customer_id = ?1 AND chat_id = 0),
-        0
-      ) AS unit_amount`
-    )
-    .bind(customerId, chatId)
-    .first<{ unit_amount: number }>();
-
-  const rate = result?.unit_amount ?? 0;
-  await kv.put(key, String(rate), { expirationTtl: CACHE_TTL });
-  return rate;
+  return cached ? parseInt(cached, 10) : 0;
 }
 
-export async function invalidateRateCache(
+/**
+ * Increment a KV-cached counter atomically or sequentially and return the updated count.
+ */
+export async function incrementCachedCounter(
   kv: KVNamespace,
-  customerId: number,
-  chatId: number
-): Promise<void> {
-  await kv.delete(`rate:${customerId}:${chatId}`);
-  // Also invalidate global default cache since it may have changed
-  if (chatId !== 0) {
-    await kv.delete(`rate:${customerId}:0`);
-  }
+  key: string,
+  ttlSeconds: number = DEFAULT_TTL_SECONDS
+): Promise<number> {
+  const current = await getCachedCounter(kv, key);
+  const updated = current + 1;
+  await kv.put(key, updated.toString(), { expirationTtl: ttlSeconds });
+  return updated;
 }
 
-// ─── Granularity Cache ───────────────────────────────────────────
-
-export async function getCachedGranularity(
+/**
+ * Get cached user stats from KV, falling back to D1 database on cache miss.
+ */
+export async function getCachedUserStats(
   kv: KVNamespace,
   db: D1Database,
-  customerId: number,
-  chatId: number
-): Promise<number> {
-  const key = `granularity:${customerId}:${chatId}`;
+  userId: number
+): Promise<UserStats> {
+  const cacheKey = `user_stats:${userId}`;
+  const cached = await kv.get<UserStats>(cacheKey, "json");
+  if (cached) {
+    return cached;
+  }
 
-  // Try cache first
-  const cached = await kv.get(key);
-  if (cached !== null) return parseInt(cached, 10);
-
-  // Fall back to D1 (uses the COALESCE fallback query in getGranularity)
-  const { getGranularity } = await import("../services/db");
-  const value = await getGranularity(db, customerId, chatId);
-  await kv.put(key, String(value), { expirationTtl: CACHE_TTL });
-  return value;
+  const stats = await getUserStats(db, userId);
+  await kv.put(cacheKey, JSON.stringify(stats), {
+    expirationTtl: DEFAULT_TTL_SECONDS,
+  });
+  return stats;
 }
 
-export async function invalidateGranularityCache(
+/**
+ * Invalidate user stats cache in KV when user performs a new action.
+ */
+export async function invalidateUserCache(
   kv: KVNamespace,
-  customerId: number,
-  chatId: number
+  userId: number
 ): Promise<void> {
-  await kv.delete(`granularity:${customerId}:${chatId}`);
-  if (chatId !== 0) {
-    await kv.delete(`granularity:${customerId}:0`);
-  }
+  await kv.delete(`user_stats:${userId}`);
 }

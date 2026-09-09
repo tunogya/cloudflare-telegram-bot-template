@@ -24,22 +24,21 @@ app.get("/", (c) => {
 app.post("/webhook", async (c) => {
   // Validate secret token from Telegram
   const secretHeader = c.req.header("X-Telegram-Bot-Api-Secret-Token");
-  if (secretHeader !== c.env.BOT_SECRET) {
+  if (!c.env.BOT_SECRET || secretHeader !== c.env.BOT_SECRET) {
     return c.json({ error: "Unauthorized" }, 401);
   }
-  
+
   try {
     const update: Update = await c.req.json();
 
-    // Fire-and-forget "typing" status for immediate feedback.
-    // Only send for commands or callback queries, matching the previous bot middleware behavior.
+    // Fire-and-forget "typing" status for immediate user feedback.
     const isCommand = !!update.message?.text?.startsWith("/");
     const isCallback = !!update.callback_query;
     const chatId = (isCommand || isCallback)
       ? (update.message?.chat.id || update.callback_query?.message?.chat.id)
       : undefined;
 
-    if (chatId) {
+    if (chatId && c.env.BOT_TOKEN) {
       c.executionCtx.waitUntil(
         fetch(`https://api.telegram.org/bot${c.env.BOT_TOKEN}/sendChatAction`, {
           method: "POST",
@@ -49,33 +48,32 @@ app.post("/webhook", async (c) => {
       );
     }
 
-    // Push to queue for async processing
-    await c.env.MY_QUEUE.send(update);
+    // Push to Cloudflare Queue for asynchronous processing
+    if (c.env.MY_QUEUE) {
+      await c.env.MY_QUEUE.send(update);
+    }
 
     return c.json({ ok: true });
   } catch (err) {
     console.error("Webhook error:", err);
-    // Always return 200 to prevent Telegram from retrying
+    // Always return 200 to prevent Telegram retry loops on bad payloads
     return c.json({ ok: true });
   }
 });
 
 // ─── Queue Consumer ───────────────────────────────────────────────
 
-let currentCtx: HandlerContext | null = null;
-
-function getHandlerContext(): HandlerContext {
-  if (!currentCtx) {
-    throw new Error("HandlerContext not available — called outside queue consumer");
-  }
-  return currentCtx;
-}
-
 async function handleQueueBatch(
   batch: MessageBatch<Update>,
   env: AppEnv
 ): Promise<void> {
-  const bot = createBot(env.BOT_TOKEN, getHandlerContext);
+  const handlerCtx: HandlerContext = {
+    db: env.DB,
+    kv: env.KV,
+    botToken: env.BOT_TOKEN,
+  };
+
+  const bot = createBot(env.BOT_TOKEN, handlerCtx);
   await bot.init();
 
   for (const message of batch.messages) {
@@ -88,9 +86,6 @@ async function handleQueueBatch(
         continue;
       }
 
-      // Set the handler context for this update
-      currentCtx = { db: env.DB, kv: env.KV, botToken: env.BOT_TOKEN };
-
       await bot.handleUpdate(update);
 
       // Mark as processed for idempotency
@@ -101,8 +96,6 @@ async function handleQueueBatch(
       console.error(`Error processing update ${update.update_id}:`, err);
       // Retry by not acking — message will be redelivered
       message.retry();
-    } finally {
-      currentCtx = null;
     }
   }
 }
@@ -128,7 +121,6 @@ export default {
     env: AppEnv,
     _ctx: ExecutionContext
   ): Promise<void> {
-    // Basic placeholder for periodic tasks
-    console.log("Scheduled task running...");
+    console.log("Scheduled maintenance task running...");
   },
 };

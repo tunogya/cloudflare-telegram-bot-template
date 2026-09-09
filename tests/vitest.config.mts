@@ -23,6 +23,8 @@ export default defineWorkersConfig({
 					compatibilityFlags: ["experimental", "nodejs_compat"],
 					bindings: {
 						MIGRATIONS: migrations,
+						BOT_SECRET: "test-secret-token",
+						BOT_TOKEN: "123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11",
 					},
 				},
 			},

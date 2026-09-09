@@ -1,22 +1,22 @@
 # Cloudflare Telegram Bot Template
 
-A clean, generic starter template for building Telegram bots on **Cloudflare Workers**.
+A production-ready starter template for building high-concurrency Telegram bots on **Cloudflare Workers**.
 
-This template utilizes the best of Cloudflare's ecosystem to provide a scalable, performant, and asynchronous bot architecture.
+This template utilizes Cloudflare's serverless ecosystem to provide a scalable, performant, and asynchronous bot architecture.
 
 ## 🏗️ Architecture
 
 - **Hono**: A lightweight web framework for the webhook receiver.
 - **grammY**: A powerful framework for Telegram bot logic.
-- **Cloudflare Queues**: Provides asynchronous processing. Requests are received by the webhook and pushed to a queue for processing. This ensures the Telegram webhook response is immediate (200 OK) and prevents timeouts.
-- **Cloudflare D1**: A serverless SQL database for persistent storage (e.g., user logs).
-- **Cloudflare KV**: A distributed key-value store for fast access (e.g., idempotency checks).
+- **Cloudflare Queues**: Provides asynchronous background processing. Requests are received by the webhook and pushed to a queue for processing. This ensures immediate HTTP 200 responses to Telegram and avoids timeout retries.
+- **Cloudflare D1**: A serverless SQL database for persistent storage (e.g., activity logging).
+- **Cloudflare KV**: A distributed key-value store for fast caching and idempotency update checks.
 
 ## 🚀 Getting Started
 
 ### 1. Prerequisites
 
-- [Wrangler](https://developers.cloudflare.com/workers/wrangler/get-started/) installed and authenticated.
+- [Wrangler CLI](https://developers.cloudflare.com/workers/wrangler/get-started/) installed and authenticated.
 - A Telegram Bot Token from [@BotFather](https://t.me/botfather).
 
 ### 2. Configure Environment
@@ -30,52 +30,62 @@ BOT_SECRET=a_random_secret_token_for_webhooks
 
 ### 3. Initialize Cloudflare Resources
 
-Create your KV, D1, and Queue resources:
+Create your KV, D1, and Queue resources using Wrangler:
 
 ```bash
 # Create KV namespace
 npx wrangler kv namespace create BOT_KV
 
 # Create D1 database
-npx wrangler d1 create bot-db
+npx wrangler d1 create worker-template-db
 
 # Create Queue
-npx wrangler queues create bot-queue
+npx wrangler queues create worker-template-queue
 ```
 
-Update the `ids` and `queue` names in `wrangler.jsonc` with the values returned from the commands above.
+Update the resource IDs and names in `wrangler.jsonc` with the values returned from the commands above.
 
 ### 4. Deploy
 
-Apply migrations and deploy your worker:
+Apply database migrations and deploy your worker:
 
 ```bash
-# Apply migrations to D1 (local or remote)
+# Apply migrations to local D1
 npm run migrate:local
-npm run predeploy # applies to remote
 
-# Deploy
+# Apply migrations to remote D1 and deploy
+npm run predeploy
 npm run deploy
 ```
 
 ### 5. Set Webhook
 
-Tell Telegram to send updates to your Worker:
+Configure Telegram to send webhook updates to your Worker:
 
 ```bash
 curl -X POST "https://api.telegram.org/bot<YOUR_BOT_TOKEN>/setWebhook?url=https://<YOUR_WORKER_DOMAIN>/webhook&secret_token=<YOUR_BOT_SECRET>"
 ```
 
-## 🛠️ Development
+## 🛠️ Development & Testing
 
-- `npm run dev`: Start a local development server.
+- `npm run dev`: Start a local development server using Wrangler.
+- `npm run test`: Run the full integration test suite with Vitest and Miniflare.
+- `npm run typecheck`: Check TypeScript types across the project (`tsc --noEmit`).
 - `npm run cf-typegen`: Generate TypeScript types for your Cloudflare bindings.
+
+## 🤖 Available Bot Commands
+
+- `/start`: Welcome message and user registration.
+- `/hello`: Demo D1 activity logging and KV counter storage.
+- `/stats`: View global and personal bot usage statistics.
+- `/help`: Display help and available commands.
 
 ## 📂 Project Structure
 
-- `src/index.ts`: The Worker entry point (Fetch/Webhook receiver + Queue consumer).
-- `src/bot.ts`: Bot initialization and middleware.
-- `src/handlers/`: Contains the logic for different bot commands.
-- `src/services/`: Service layer for D1 database and other external integrations.
-- `src/utils/`: Utility functions (e.g., idempotency checks via KV).
+- `src/index.ts`: Worker entry point (Hono Webhook receiver + Queue consumer + Cron triggers).
+- `src/bot.ts`: grammY bot setup, middleware, and command registrations.
+- `src/handlers/`: Modular command handlers (`/start`, `/hello`, `/stats`).
+- `src/services/`: D1 database operations (`db.ts`).
+- `src/utils/`: Caching helpers (`cache.ts`) and idempotency checks (`idempotency.ts`).
 - `migrations/`: D1 SQL migration files.
+- `tests/`: Integration test suite powered by `@cloudflare/vitest-pool-workers`.
